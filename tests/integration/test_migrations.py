@@ -141,4 +141,4 @@ async def test_queues_and_schedules_exist(conn: asyncpg.Connection) -> None:
     queues = {row["queue_name"] for row in await conn.fetch("select * from pgmq.list_queues()")}
     jobs = {row["jobname"] for row in await conn.fetch("select jobname from cron.job")}
     assert {"nalar_kb", "nalar_eval", "nalar_default"} <= queues
-    assert {"nalar-tick-minute", "nalar-weekly-digest", "nalar-release-reminders"} <= jobs
+    assert jobs == {"nalar-tick-minute"}
