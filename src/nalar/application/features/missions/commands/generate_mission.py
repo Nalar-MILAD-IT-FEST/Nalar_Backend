@@ -111,6 +111,18 @@ class GenerateMissionHandler:
         return ranked[:3]
 
 
+def should_retry(error: AiServiceError, attempt: int, checkpoint: dict[str, Any]) -> bool:
+    """Requeue transient failures, and invalid model output once, within MAX_ATTEMPTS."""
+    if attempt >= MAX_ATTEMPTS:
+        return False
+    if error.http_status == 503 or error.code in ("timeout", "unreachable"):
+        return True
+    if error.code == "ai_output_invalid" and not checkpoint.get("invalid_retries"):
+        checkpoint["invalid_retries"] = 1
+        return True
+    return False
+
+
 class GenerationSuperseded(Exception):
     pass
 
@@ -291,8 +303,7 @@ class BuildMissionHandler:
         except GenerationSuperseded:
             return
         except AiServiceError as error:
-            transient = error.http_status == 503 or error.code in ("timeout", "unreachable")
-            retry = transient and attempt < MAX_ATTEMPTS
+            retry = should_retry(error, attempt, checkpoint)
             async with self._uow:
                 if await self._uow.missions.touch_generation(job_id, attempt):
                     if retry:

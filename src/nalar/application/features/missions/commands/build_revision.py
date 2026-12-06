@@ -4,10 +4,10 @@ from uuid import UUID
 from nalar.application.errors import AppError
 from nalar.application.features.missions.commands.generate_mission import (
     LEASE_SECONDS,
-    MAX_ATTEMPTS,
     BuildMissionHandler,
     GenerationInvalid,
     GenerationSuperseded,
+    should_retry,
 )
 from nalar.application.features.missions.commands.revise_mission import (
     REVISION_KIND,
@@ -205,9 +205,7 @@ class BuildRevisionHandler(BuildMissionHandler):
         except GenerationSuperseded:
             return
         except AiServiceError as error:
-            retry = (
-                error.http_status == 503 or error.code in ("timeout", "unreachable")
-            ) and attempt < MAX_ATTEMPTS
+            retry = should_retry(error, attempt, checkpoint)
             async with self._uow:
                 if await self._uow.missions.touch_generation(job_id, attempt):
                     if retry:

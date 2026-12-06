@@ -278,6 +278,60 @@ async def test_transient_failures_stop_after_three_attempts_and_allow_new_job(
     assert response.json()["job_id"] != str(job)
 
 
+async def test_invalid_output_is_retried_once_without_reselecting_targets(
+    conn: asyncpg.Connection, world: World
+) -> None:
+    mission, job = await queued(conn, world)
+    ai = ScriptedAiGateway()
+    script_success(ai, world)
+    success = ai.replies["generate_mission"].pop()
+    ai.script(
+        "generate_mission",
+        AiServiceError("ai_output_invalid", 502, [invocation("mission_generation", "error")]),
+        success,
+    )
+    handler = BuildMissionHandler(uow_on(conn), ai, FakeClock())
+    with pytest.raises(AiServiceError):
+        await handler.execute(mission, job)
+    result = json.loads(await conn.fetchval("select result from jobs where id = $1", job))
+    assert "generated" not in result
+    await handler.execute(mission, job)
+    assert [m for m, _ in ai.calls] == ["select_targets", "generate_mission", "generate_mission"]
+    assert await conn.fetchval("select status::text from jobs where id = $1", job) == "succeeded"
+    assert (
+        await conn.fetchval(
+            "select count(*) from mission_versions where generation_job_id = $1", job
+        )
+        == 1
+    )
+    assert (
+        await conn.fetchval(
+            "select count(*) from ai_invocations where school_id = $1", world.school_id
+        )
+        == 4
+    )
+
+
+async def test_repeated_invalid_output_fails_after_one_retry(
+    conn: asyncpg.Connection, world: World
+) -> None:
+    mission, job = await queued(conn, world)
+    ai = ScriptedAiGateway()
+    script_success(ai, world)
+    ai.replies["generate_mission"].clear()
+    ai.script("generate_mission", *[AiServiceError("ai_output_invalid", 502, []) for _ in range(3)])
+    handler = BuildMissionHandler(uow_on(conn), ai, FakeClock())
+    with pytest.raises(AiServiceError):
+        await handler.execute(mission, job)
+    await handler.execute(mission, job)
+    await handler.execute(mission, job)
+    assert [m for m, _ in ai.calls].count("generate_mission") == 2
+    assert await conn.fetchval("select status::text from jobs where id = $1", job) == "failed"
+    assert (
+        await conn.fetchval("select error_code from jobs where id = $1", job) == "ai_output_invalid"
+    )
+
+
 async def test_changed_catalog_invalidates_retry_checkpoint_before_new_ai_call(
     conn: asyncpg.Connection, world: World
 ) -> None:
