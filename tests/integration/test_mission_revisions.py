@@ -143,8 +143,16 @@ async def test_failed_revision_records_paid_invocations_without_a_draft(
     job_id = UUID(queued.json()["job_id"])
     ai = ScriptedAiGateway()
     paid = invocation("mission_generation")
-    ai.script("revise_mission", AiServiceError("ai_output_invalid", 502, [paid]))
-    await BuildRevisionHandler(uow_on(conn), ai, FakeClock()).execute(world.mission_id, job_id)
+    ai.script(
+        "revise_mission",
+        AiServiceError("ai_output_invalid", 502, [paid]),
+        AiServiceError("ai_output_invalid", 502, [invocation("mission_generation")]),
+    )
+    handler = BuildRevisionHandler(uow_on(conn), ai, FakeClock())
+    with pytest.raises(AiServiceError):
+        await handler.execute(world.mission_id, job_id)
+    await handler.execute(world.mission_id, job_id)
+    assert len(ai.calls) == 2
     assert await conn.fetchval("select status from jobs where id=$1", job_id) == "failed"
     assert (
         await conn.fetchval(
@@ -193,8 +201,11 @@ async def test_failed_revision_request_is_recoverable_only_by_its_owner(
     assert queued.status_code == 202, queued.text
     job_id = UUID(queued.json()["job_id"])
     ai = ScriptedAiGateway()
-    ai.script("revise_mission", AiServiceError("ai_output_invalid", 502, []))
-    await BuildRevisionHandler(uow_on(conn), ai, FakeClock()).execute(world.mission_id, job_id)
+    ai.script("revise_mission", *[AiServiceError("ai_output_invalid", 502, [])] * 2)
+    handler = BuildRevisionHandler(uow_on(conn), ai, FakeClock())
+    with pytest.raises(AiServiceError):
+        await handler.execute(world.mission_id, job_id)
+    await handler.execute(world.mission_id, job_id)
     async with api_client(conn) as api:
         url = f"/missions/{world.mission_id}/revisions/{job_id}"
         own = await api.get(url, headers=as_user(world.teacher_id))
